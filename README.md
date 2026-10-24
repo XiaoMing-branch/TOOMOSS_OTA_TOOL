@@ -93,7 +93,9 @@ python cli.py --bus can --channel 0 --baudrate 500000 --can-req-id 0x7E0 --can-r
 - `--can-req-id <hex>`：CAN 请求 ID（默认 `0x7E0`）。
 - `--can-res-id <hex>`：CAN 响应 ID（默认 `0x7E8`）。
 - `--baudrate <int>`：总线波特率（LIN 默认 `19200`，CAN 默认 `500000`）。
-- `--mask <hex>`：16 字节 AES-128 安全密钥 Mask（默认 `2b7e151628aed2a6abf7158809cf4f3c`）。
+- `--mask <hex>`：LEVEL_1 (0x27 01/02) 安全访问密钥（默认 `2b7e151628aed2a6abf7158809cf4f3c`）。
+- `--mask-fbl <hex>`：LEVEL_FBL (0x27 09/0A) 刷新安全密钥（默认 `00112233445566778899aabbccddeeff`）。
+- `--sign-key <hex>`：0x31 01 DD 02 固件 CMAC 完整性签名密钥（默认 `1032547698badcfe0123456789abcdef`）。
 - `--block-size <int>`：单块传输字节数（LIN 默认 `60`，CAN/MOCK 默认 `256`）。
 
 ---
