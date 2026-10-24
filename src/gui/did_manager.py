@@ -25,7 +25,9 @@ class DidDefinition:
 
 # 国际标准 ISO 14229-1 / 赛力斯 Q/SK J02.321 核心规范 DID 列表
 STANDARD_DIDS: List[DidDefinition] = [
+    DidDefinition(0xF089, "ECUHardwareVersionNumber", "ECU 硬件版本号", "控制器物理硬件电路版本代号 (Q/SK J00 14)"),
     DidDefinition(0xF180, "bootSoftwareIdentificationDataIdentifier", "Bootloader 软件版本", "Bootloader 固件版本号代码"),
+    DidDefinition(0xF184, "programmingFingerprintDataIdentifier", "刷写指纹信息", "可读写的 16 字节刷写操作者/时间戳指纹 (Q/SK J02.321)"),
     DidDefinition(0xF186, "activeDiagnosticSessionDataIdentifier", "当前处于的诊断会话", "当前处于的 UDS 诊断会话模式"),
     DidDefinition(0xF187, "vehicleManufacturerSparePartNumber", "整车厂备件号/零件号", "主机厂汽车零部件图号/代码"),
     DidDefinition(0xF188, "vehicleManufacturerECUSoftwareNumber", "整车厂 ECU 软件号", "整车厂软件发布零件号"),
