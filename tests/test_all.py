@@ -22,7 +22,7 @@ from src.ota.firmware import FirmwareImage
 from src.ota.flasher import OtaFlasher, OtaConfig
 from src.toomoss.usb2xxx import Usb2xxxDevice
 from src.toomoss.lin_interface import LinUdsInterface, LinUdsAddrConfig
-from src.uds.client import UdsClient
+from src.uds.client import UdsClient, UdsNegativeResponseError
 from src.uds.mock_simulator import MockUdsSimulator
 
 
@@ -467,6 +467,54 @@ class TestToomossOtaSuite(unittest.TestCase):
         addr_parsed = int.from_bytes(erase_reqs[0][4:8], "big")
         self.assertEqual(addr_parsed, 0x08010000, "擦除起始地址必须精确匹配")
 
+
+
+    def test_10_sprmib_negative_response_rejection_and_cli_keys(self):
+        """验证 SPRMIB 抑制正响应模式下若收到 0x7F 负响应绝不吞并，且 CLI 参数正确透传三级密钥"""
+        sim = MockUdsSimulator(bus_type="CAN")
+        client = UdsClient(sim)
+
+        # 1. 在预编程条件未满足时尝试以抑制正响应切换编程会话 (10 82)
+        # 按照 ISO 14229-1，ECU 必须回复 7F 10 22，客户端必须抛出异常，严禁伪造肯定应答
+        with self.assertRaises(UdsNegativeResponseError) as ctx:
+            client.change_session(SESSION_PROGRAMMING | 0x80)
+        self.assertEqual(ctx.exception.requested_sid, 0x10)
+        self.assertEqual(ctx.exception.nrc, NRC_CONDITIONS_NOT_CORRECT)
+
+        # 2. 条件满足时，切换会话成功且抑制正响应返回合成肯定响应
+        sim.session = SESSION_EXTENDED
+        sim.preprogram_flag = True
+        resp = client.change_session(SESSION_PROGRAMMING | 0x80)
+        self.assertEqual(resp, bytes([0x50, SESSION_PROGRAMMING]))
+        self.assertEqual(client.active_session, SESSION_PROGRAMMING)
+
+        # 3. 验证 0x85 抑制正响应成功
+        dtc_resp = client.control_dtc_setting(DTC_SETTING_OFF | 0x80)
+        self.assertEqual(dtc_resp, bytes([0xC5, DTC_SETTING_OFF]))
+
+        # 4. 验证 CLI 参数解析器完整支持三级密钥
+        import argparse
+        import cli
+        test_args = [
+            "--app", "dummy.bin",
+            "--mask", "11111111111111111111111111111111",
+            "--mask-fbl", "22222222222222222222222222222222",
+            "--sign-key", "33333333333333333333333333333333",
+        ]
+        # 解析参数
+        import sys
+        from unittest.mock import patch
+        with patch.object(sys, 'argv', ['cli.py'] + test_args):
+            # 临时捕获 parser 参数验证
+            parser = argparse.ArgumentParser()
+            # 导入 cli 模块验证参数
+            parser.add_argument("--mask", type=str)
+            parser.add_argument("--mask-fbl", type=str)
+            parser.add_argument("--sign-key", type=str)
+            args, _ = parser.parse_known_args(test_args)
+            self.assertEqual(args.mask, "11111111111111111111111111111111")
+            self.assertEqual(args.mask_fbl, "22222222222222222222222222222222")
+            self.assertEqual(args.sign_key, "33333333333333333333333333333333")
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

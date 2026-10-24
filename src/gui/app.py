@@ -290,16 +290,28 @@ class OtaApp(tk.Tk):
         self.btn_app_browse = ttk.Button(app_file_row, text="选择 APP...", style="Secondary.TButton", command=self.on_browse_app)
         self.btn_app_browse.pack(side=tk.LEFT)
 
-        # 协议高级参数：AES 密钥与 BlockSize
-        sec_row = ttk.Frame(card_fw, style="Transparent.TFrame")
-        sec_row.pack(fill=tk.X, pady=(4, 0))
-        ttk.Label(sec_row, text="AES-128 Mask:").pack(side=tk.LEFT, padx=(0, 4))
-        self.entry_mask = ttk.Entry(sec_row, width=32)
+        # 协议高级参数：AES 多级密钥与 BlockSize
+        sec_row1 = ttk.Frame(card_fw, style="Transparent.TFrame")
+        sec_row1.pack(fill=tk.X, pady=(4, 2))
+        ttk.Label(sec_row1, text="L1 Mask:").pack(side=tk.LEFT, padx=(0, 4))
+        self.entry_mask = ttk.Entry(sec_row1, width=28)
         self.entry_mask.insert(0, "2b7e151628aed2a6abf7158809cf4f3c")
-        self.entry_mask.pack(side=tk.LEFT, padx=(0, 12))
+        self.entry_mask.pack(side=tk.LEFT, padx=(0, 8))
 
-        ttk.Label(sec_row, text="单块 BlockSize:").pack(side=tk.LEFT, padx=(0, 4))
-        self.entry_block_size = ttk.Entry(sec_row, width=6)
+        ttk.Label(sec_row1, text="FBL Mask:").pack(side=tk.LEFT, padx=(0, 4))
+        self.entry_mask_fbl = ttk.Entry(sec_row1, width=28)
+        self.entry_mask_fbl.insert(0, "00112233445566778899aabbccddeeff")
+        self.entry_mask_fbl.pack(side=tk.LEFT, padx=(0, 4))
+
+        sec_row2 = ttk.Frame(card_fw, style="Transparent.TFrame")
+        sec_row2.pack(fill=tk.X, pady=(2, 0))
+        ttk.Label(sec_row2, text="Sign Key:").pack(side=tk.LEFT, padx=(0, 4))
+        self.entry_sign_key = ttk.Entry(sec_row2, width=28)
+        self.entry_sign_key.insert(0, "1032547698badcfe0123456789abcdef")
+        self.entry_sign_key.pack(side=tk.LEFT, padx=(0, 8))
+
+        ttk.Label(sec_row2, text="单块 BlockSize:").pack(side=tk.LEFT, padx=(0, 4))
+        self.entry_block_size = ttk.Entry(sec_row2, width=6)
         self.entry_block_size.insert(0, "60")
         self.entry_block_size.pack(side=tk.LEFT)
 
@@ -437,6 +449,10 @@ class OtaApp(tk.Tk):
                     sec_cfg = cfg.get("security", {})
                     self.entry_mask.delete(0, tk.END)
                     self.entry_mask.insert(0, sec_cfg.get("mask_hex", "2b7e151628aed2a6abf7158809cf4f3c"))
+                    self.entry_mask_fbl.delete(0, tk.END)
+                    self.entry_mask_fbl.insert(0, sec_cfg.get("mask_fbl_hex", "00112233445566778899aabbccddeeff"))
+                    self.entry_sign_key.delete(0, tk.END)
+                    self.entry_sign_key.insert(0, sec_cfg.get("sign_key_hex", "1032547698badcfe0123456789abcdef"))
 
                     fdrv_cfg = cfg.get("flash_driver", {})
                     self.entry_fdrv_addr.delete(0, tk.END)
@@ -548,9 +564,14 @@ class OtaApp(tk.Tk):
                     from ..uds.mock_simulator import MockUdsSimulator
                     mask_str = self.entry_mask.get().strip()
                     mask = bytes.fromhex(mask_str) if mask_str else bytes.fromhex("2b7e151628aed2a6abf7158809cf4f3c")
+                    mask_fbl_str = self.entry_mask_fbl.get().strip()
+                    mask_fbl = bytes.fromhex(mask_fbl_str) if mask_fbl_str else mask
+                    sign_key_str = self.entry_sign_key.get().strip()
+                    sign_key = bytes.fromhex(sign_key_str) if sign_key_str else mask_fbl
                     iface = MockUdsSimulator(
                         mask=mask,
-                        mask_fbl=mask,
+                        mask_fbl=mask_fbl,
+                        sign_key=sign_key,
                         tx_logger=self._log_tx,
                         rx_logger=self._log_rx,
                         bus_type="CAN",
@@ -646,8 +667,9 @@ class OtaApp(tk.Tk):
         self.entry_fdrv_path.insert(0, path)
         try:
             fw = FirmwareImage(path)
-            mask = bytes.fromhex(self.entry_mask.get().strip())
-            sig = fw.calculate_cmac_signature(mask)
+            sign_key_str = self.entry_sign_key.get().strip() if hasattr(self, 'entry_sign_key') else ''
+            sign_key = bytes.fromhex(sign_key_str) if sign_key_str else bytes.fromhex(self.entry_mask.get().strip())
+            sig = fw.calculate_cmac_signature(sign_key)
             self.lbl_fdrv_info.configure(text=f"大小: {fw.size} B | CMAC: {sig[:4].hex().upper()}...")
         except Exception as e:
             self.lbl_fdrv_info.configure(text=f"错误: {e}")
@@ -686,7 +708,13 @@ class OtaApp(tk.Tk):
             return
 
         try:
-            mask = bytes.fromhex(self.entry_mask.get().strip())
+            mask_str = self.entry_mask.get().strip()
+            mask = bytes.fromhex(mask_str) if mask_str else bytes.fromhex("2b7e151628aed2a6abf7158809cf4f3c")
+            mask_fbl_str = self.entry_mask_fbl.get().strip()
+            mask_fbl = bytes.fromhex(mask_fbl_str) if mask_fbl_str else mask
+            sign_key_str = self.entry_sign_key.get().strip()
+            sign_key = bytes.fromhex(sign_key_str) if sign_key_str else mask_fbl
+
             fdrv_addr = int(self.entry_fdrv_addr.get().strip(), 16)
             app_addr = int(self.entry_app_addr.get().strip(), 16)
             block_size = int(self.entry_block_size.get().strip())
@@ -696,6 +724,8 @@ class OtaApp(tk.Tk):
 
         cfg = OtaConfig(
             mask=mask,
+            mask_fbl=mask_fbl,
+            sign_key=sign_key,
             flash_drv_path=fdrv_path,
             flash_drv_addr=fdrv_addr,
             app_path=app_path,

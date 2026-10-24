@@ -32,7 +32,9 @@ def main():
     parser.add_argument("--app-addr", type=lambda x: int(x, 0), default=0x08010000, help="APP 目标 Flash 基址 (默认: 0x08010000)")
     parser.add_argument("--flash-drv", type=str, default=None, help="Flash Driver 擦写驱动文件路径 (.bin)")
     parser.add_argument("--flash-drv-addr", type=lambda x: int(x, 0), default=0x20008000, help="Flash Driver 目标 RAM 基址 (默认: 0x20008000)")
-    parser.add_argument("--mask", type=str, default="2b7e151628aed2a6abf7158809cf4f3c", help="AES-128 安全密钥 Mask (16 字节十六进制)")
+    parser.add_argument("--mask", type=str, default="2b7e151628aed2a6abf7158809cf4f3c", help="LEVEL_1 安全密钥 Mask (16 字节十六进制)")
+    parser.add_argument("--mask-fbl", type=str, default="00112233445566778899aabbccddeeff", help="LEVEL_FBL (0x27 09/0A) 安全密钥 Mask (16 字节十六进制)")
+    parser.add_argument("--sign-key", type=str, default="1032547698badcfe0123456789abcdef", help="AES-CMAC 固件签名密钥 (16 字节十六进制)")
     parser.add_argument("--block-size", type=int, default=None, help="单次 0x36 传输块大小 (LIN 默认 60, CAN/MOCK 默认 256)")
 
     args = parser.parse_args()
@@ -71,10 +73,12 @@ def main():
     dev = None
     try:
         mask_bytes = bytes.fromhex(args.mask)
+        mask_fbl_bytes = bytes.fromhex(args.mask_fbl) if args.mask_fbl else mask_bytes
+        sign_key_bytes = bytes.fromhex(args.sign_key) if args.sign_key else mask_fbl_bytes
 
         # 1. 建立传输接口
         if bus_type == "mock":
-            iface = MockUdsSimulator(mask=mask_bytes, mask_fbl=mask_bytes, bus_type="CAN")
+            iface = MockUdsSimulator(mask=mask_bytes, mask_fbl=mask_fbl_bytes, sign_key=sign_key_bytes, bus_type="CAN")
         else:
             handles = Usb2xxxDevice.scan_devices()
             if not handles:
@@ -101,6 +105,8 @@ def main():
         client = UdsClient(iface)
         ota_cfg = OtaConfig(
             mask=mask_bytes,
+            mask_fbl=mask_fbl_bytes,
+            sign_key=sign_key_bytes,
             flash_drv_path=args.flash_drv,
             flash_drv_addr=args.flash_drv_addr,
             app_path=args.app,

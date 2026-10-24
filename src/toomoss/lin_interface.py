@@ -160,7 +160,7 @@ class LinUdsInterface(TransportInterface):
                         self.tx_logger(frame_data)
             else:
                 # 备用组装：标准 8 字节单帧 (NAD + (0x00|LEN) + Data + 0xFF)
-                if len(req_data) <= 5:
+                if len(req_data) <= 6:
                     sf = bytes([self.addr_cfg.nad, len(req_data)]) + req_data
                     sf = sf.ljust(8, b'\xFF')
                     try:
@@ -230,7 +230,7 @@ class LinUdsInterface(TransportInterface):
                                 self.rx_logger(frame_data)
                                 logged = True
                 if not logged and resp_bytes:
-                    if len(resp_bytes) <= 5:
+                    if len(resp_bytes) <= 6:
                         sf = (bytes([self.addr_cfg.nad, len(resp_bytes)]) + resp_bytes).ljust(8, b'\xFF')
                         try:
                             self.rx_logger(sf, pid=self.addr_cfg.res_id)
@@ -264,9 +264,9 @@ class LinUdsInterface(TransportInterface):
                 pci = raw_frame[1]
                 if (pci & 0xF0) == 0x00:
                     n = pci & 0x0F
-                    if n > 0 and n <= 5:
+                    if n > 0 and n <= 6:
                         return raw_frame[2:2+n]
-                    elif n == 0 and raw_frame[2] <= 5:
+                    elif n == 0 and raw_frame[2] <= 6:
                         return raw_frame[3:3+raw_frame[2]]
 
         raise TimeoutError(f"LIN 从机无响应（主机已发送 0x3D 读头轮询，但总线超时未收到从机应答，返回码: {ret}）")

@@ -85,15 +85,36 @@ class UdsClient:
         req = bytes([SID_DIAGNOSTIC_SESSION_CONTROL, session])
 
         if suppress:
-            # SPRMIB 抑制正响应：发送请求，不期望正响应
+            # SPRMIB 抑制正响应：仅在执行失败时接收 0x7F 负响应，成功时不应产生正响应
+            resp = b""
             try:
-                resp = self.transport.request_response(req, timeout_ms=timeout_ms)
+                with self._lock:
+                    self._last_comm_time = time.time()
+                    resp = self.transport.request_response(req, timeout_ms=min(timeout_ms, 150), retry_count=0)
             except Exception:
                 resp = b""
+
+            # 持续等待并接收 NRC 0x78 (Response Pending)，直到收到最终响应
+            while resp and len(resp) >= 3 and resp[0] == SID_NEGATIVE_RESPONSE and resp[2] == NRC_RESPONSE_PENDING:
+                time.sleep(0.05)
+                with self._lock:
+                    self._last_comm_time = time.time()
+                    try:
+                        resp = self.transport.receive_response(timeout_ms=5000)
+                    except Exception:
+                        resp = b""
+                        break
+
+            if resp:
+                if resp[0] == SID_NEGATIVE_RESPONSE:
+                    if len(resp) >= 3:
+                        raise UdsNegativeResponseError(resp[1], resp[2])
+                    raise ValueError(f"畸形负响应报文: {resp.hex()}")
+                if len(resp) >= 2 and resp[0] == (SID_DIAGNOSTIC_SESSION_CONTROL + 0x40):
+                    self.active_session = actual_session
+                    return resp
+
             self.active_session = actual_session
-            # 即使收到响应（如非抑制实现），也直接返回
-            if resp and len(resp) >= 2 and resp[0] == (SID_DIAGNOSTIC_SESSION_CONTROL + 0x40):
-                return resp
             return bytes([SID_DIAGNOSTIC_SESSION_CONTROL + 0x40, actual_session])
         else:
             resp = self.raw_request(req, timeout_ms=timeout_ms)
@@ -113,12 +134,33 @@ class UdsClient:
         req = bytes([SID_CONTROL_DTC_SETTING, setting_type])
 
         if suppress:
+            resp = b""
             try:
-                resp = self.transport.request_response(req, timeout_ms=timeout_ms)
+                with self._lock:
+                    self._last_comm_time = time.time()
+                    resp = self.transport.request_response(req, timeout_ms=min(timeout_ms, 150), retry_count=0)
             except Exception:
                 resp = b""
-            if resp and len(resp) >= 2 and resp[0] == (SID_CONTROL_DTC_SETTING + 0x40):
-                return resp
+
+            # 持续等待并接收 NRC 0x78 (Response Pending)，直到收到最终响应
+            while resp and len(resp) >= 3 and resp[0] == SID_NEGATIVE_RESPONSE and resp[2] == NRC_RESPONSE_PENDING:
+                time.sleep(0.05)
+                with self._lock:
+                    self._last_comm_time = time.time()
+                    try:
+                        resp = self.transport.receive_response(timeout_ms=5000)
+                    except Exception:
+                        resp = b""
+                        break
+
+            if resp:
+                if resp[0] == SID_NEGATIVE_RESPONSE:
+                    if len(resp) >= 3:
+                        raise UdsNegativeResponseError(resp[1], resp[2])
+                    raise ValueError(f"畸形负响应报文: {resp.hex()}")
+                if len(resp) >= 2 and resp[0] == (SID_CONTROL_DTC_SETTING + 0x40):
+                    return resp
+
             return bytes([SID_CONTROL_DTC_SETTING + 0x40, setting_type & 0x7F])
         else:
             resp = self.raw_request(req, timeout_ms=timeout_ms)
