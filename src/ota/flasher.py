@@ -37,7 +37,8 @@ class OtaConfig:
     routine_verify_app_id: int = RID_SECURITY_SIGN_CHECK  # 0xDD02 (App 签名也用此 RID)
 
     # 通讯分块与时序配置
-    block_size: int = 60  # 保证不超过下位机 64 字节缓冲区
+    block_size: int = 60  # 兼容 LIN 19.2kbps 低速轮询与通用单块传输（下位机上限 4095 字节）
+    boot_jump_delay_sec: float = 0.2  # APP 收到 10 02 复位跳转 Bootloader 等待窗口（秒）
 
 
 class OtaFlasher:
@@ -174,7 +175,9 @@ class OtaFlasher:
             # ---- 步骤 6: 进入编程会话 (10 02, 需预编程标志=1) ----
             _prog(16.0, "步骤 6/20: 请求进入编程会话 (0x10 02)...")
             self.client.change_session(SESSION_PROGRAMMING)
-            time.sleep(0.05)
+            # 等待下位机 APP 发完 50 02 响应并完成软复位进入 Bootloader（典型耗时 80~150ms）
+            if self.config.boot_jump_delay_sec > 0:
+                time.sleep(self.config.boot_jump_delay_sec)
 
             # 启动 TesterPresent 后台保活（2s 周期，维持编程会话不被 S3 超时回退）
             self.client.start_keepalive(interval_sec=2.0)

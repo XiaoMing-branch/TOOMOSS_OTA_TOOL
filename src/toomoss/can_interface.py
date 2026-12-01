@@ -182,11 +182,24 @@ class CanUdsInterface(TransportInterface):
                 except TypeError:
                     self.rx_logger(sf)
             else:
-                pad = resp_bytes.ljust(8, b'\xFF')
+                # 首帧 (FF: 0x10 | DL_MSB, DL_LSB + 前 6 字节数据)
+                ff = (bytes([0x10 | ((len(resp_bytes) >> 8) & 0x0F), len(resp_bytes) & 0xFF]) + resp_bytes[:6]).ljust(8, b'\xFF')
                 try:
-                    self.rx_logger(pad, pid=self.addr_cfg.res_id)
+                    self.rx_logger(ff, pid=self.addr_cfg.res_id)
                 except TypeError:
-                    self.rx_logger(pad)
+                    self.rx_logger(ff)
+                # 连续帧 (CF: 0x20 | SN + 每帧最多 7 字节数据)
+                offset = 6
+                sn = 1
+                while offset < len(resp_bytes):
+                    chunk = resp_bytes[offset:offset + 7]
+                    cf = (bytes([0x20 | (sn & 0x0F)]) + chunk).ljust(8, b'\xFF')
+                    try:
+                        self.rx_logger(cf, pid=self.addr_cfg.res_id)
+                    except TypeError:
+                        self.rx_logger(cf)
+                    offset += 7
+                    sn = (sn + 1) & 0x0F
         return resp_bytes
 
     def request_response(

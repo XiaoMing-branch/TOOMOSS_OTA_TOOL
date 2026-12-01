@@ -26,6 +26,8 @@ class MockUdsSimulator(TransportInterface):
         tx_logger: Optional[Callable[..., None]] = None,
         rx_logger: Optional[Callable[..., None]] = None,
         bus_type: str = "CAN",  # "CAN" 或 "LIN"
+        simulate_app_boot_jump: bool = False,  # 是否模拟 APP 收到 10 02 后软复位跳转 Bootloader
+        boot_reset_window_sec: float = 0.0,    # 模拟 MCU 复位黑窗时长（秒）
     ):
         self.mask = mask
         self.mask_fbl = mask_fbl or mask
@@ -33,6 +35,10 @@ class MockUdsSimulator(TransportInterface):
         self.tx_logger = tx_logger
         self.rx_logger = rx_logger
         self.bus_type = bus_type
+        self.simulate_app_boot_jump = simulate_app_boot_jump
+        self.boot_reset_window_sec = boot_reset_window_sec
+        self.in_bootloader = not simulate_app_boot_jump
+        self._reset_until = 0.0
 
         # 仿真状态
         self.session = SESSION_DEFAULT
@@ -82,8 +88,8 @@ class MockUdsSimulator(TransportInterface):
                 logger(frame)
         else:
             pid = 0x3D if is_rx else 0x3C
-            nad = 0x01
-            if len(data) <= 5:
+            nad = 0x68
+            if len(data) <= 6:
                 # LIN-TP 单帧 (NAD, LEN)
                 frame = (bytes([nad, len(data)]) + data).ljust(8, b'\xFF')
             else:
@@ -97,6 +103,10 @@ class MockUdsSimulator(TransportInterface):
 
     def send_request(self, req_data: bytes) -> bool:
         self._log_frame(req_data, is_rx=False)
+        if time.time() < self._reset_until:
+            # MCU 正在软复位进入 Bootloader，总线上无响应
+            self._pending_response = b""
+            return True
         self._pending_response = self._handle_uds_request(req_data)
         return True
 
@@ -139,9 +149,17 @@ class MockUdsSimulator(TransportInterface):
             elif sub == SESSION_EXTENDED:
                 self.session = SESSION_EXTENDED
             elif sub == SESSION_PROGRAMMING:
-                if not self.preprogram_flag:
+                if not self.preprogram_flag and self.session != SESSION_PROGRAMMING:
                     return bytes([0x7F, sid, NRC_CONDITIONS_NOT_CORRECT])
                 self.session = SESSION_PROGRAMMING
+                self.security_level1_unlocked = False
+                self.security_fbl_unlocked = False
+                if self.simulate_app_boot_jump and not self.in_bootloader:
+                    # 模拟 APP 回复 50 02 后软复位进入 Bootloader（保留 PROGRAMMING 会话）
+                    self.in_bootloader = True
+                    self.preprogram_flag = False
+                    if self.boot_reset_window_sec > 0:
+                        self._reset_until = time.time() + self.boot_reset_window_sec
             else:
                 return bytes([0x7F, sid, NRC_SUBFUNCTION_NOT_SUPPORTED])
 
@@ -168,6 +186,8 @@ class MockUdsSimulator(TransportInterface):
 
             # 请求种子 (Seed)
             if sub in (0x01, 0x09):
+                if sub == 0x09 and not self.in_bootloader:
+                    return bytes([0x7F, sid, 0x7F])
                 if (sub == 0x01 and self.security_level1_unlocked) or (sub == 0x09 and self.security_fbl_unlocked):
                     return bytes([0x67, sub]) + bytes(16)  # 已解锁回全 0 种子
                 seed = os.urandom(16)
@@ -267,7 +287,7 @@ class MockUdsSimulator(TransportInterface):
                 return bytes([0x71, ctrl_type, req[2], req[3]])  # Q/SK J02.321 表 43: 71 01 FF 00
 
             elif rid == RID_SECURITY_SIGN_CHECK:  # 0xDD02
-                # 校验固件 CMAC 签名
+                # 校验固件 CMAC 签名（强制要求 16 字节签名）
                 if len(req) >= 20:
                     sig_received = req[4:20]
                     # 计算当前缓冲的 CMAC：配置了 sign_key 则优先使用
@@ -285,7 +305,7 @@ class MockUdsSimulator(TransportInterface):
                         return bytes([0x71, ctrl_type, req[2], req[3], 0x00])  # 00: 成功
                     else:
                         return bytes([0x71, ctrl_type, req[2], req[3], 0x01])  # 01: 验签失败
-                return bytes([0x71, ctrl_type, req[2], req[3], 0x00])
+                return bytes([0x71, ctrl_type, req[2], req[3], 0x01])  # 缺少签名，禁止放行
 
             elif rid == RID_CHECK_COMPATIBILITY:  # 0xFF01
                 if not self.app_verified:

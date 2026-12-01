@@ -516,6 +516,105 @@ class TestToomossOtaSuite(unittest.TestCase):
             self.assertEqual(args.mask_fbl, "22222222222222222222222222222222")
             self.assertEqual(args.sign_key, "33333333333333333333333333333333")
 
+    def test_11_app_to_boot_jump_and_reset_window(self):
+        """验证 APP 收到 10 02 复位跳转 Bootloader 后的会话保留、复位等待窗口及强制验签"""
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        fdrv_path = os.path.join(base_dir, "samples", "sample_flash_drv.bin")
+        app_path = os.path.join(base_dir, "samples", "sample_app.bin")
+        mask = bytes.fromhex("2b7e151628aed2a6abf7158809cf4f3c")
+
+        # 1. 模拟 APP 跳转 Bootloader，带 120ms 复位黑窗
+        sim = MockUdsSimulator(
+            mask=mask,
+            mask_fbl=mask,
+            bus_type="CAN",
+            simulate_app_boot_jump=True,
+            boot_reset_window_sec=0.12,
+        )
+        client = UdsClient(sim)
+
+        # 未跳转前处于 APP，直接请求 27 09 应报 NRC 0x7F
+        with self.assertRaises(UdsNegativeResponseError) as ctx:
+            client.raw_request(bytes([0x27, 0x09]))
+        self.assertEqual(ctx.exception.nrc, 0x7F)
+
+        cfg = OtaConfig(
+            mask=mask,
+            mask_fbl=mask,
+            flash_drv_path=fdrv_path,
+            flash_drv_addr=0x20008000,
+            app_path=app_path,
+            app_addr=0x08010000,
+            block_size=60,
+            boot_jump_delay_sec=0.20,
+        )
+        flasher = OtaFlasher(client, cfg)
+        ok = flasher.execute()
+        self.assertTrue(ok, "APP 跳转 Bootloader 全流程刷写必须成功")
+        self.assertTrue(sim.in_bootloader)
+        self.assertTrue(sim.app_verified)
+
+        # 2. 验证无签名 31 01 DD 02 不会直接放行（返回状态码 0x01）
+        sim2 = MockUdsSimulator(mask=mask, bus_type="CAN")
+        sim2.session = SESSION_PROGRAMMING
+        sim2.security_fbl_unlocked = True
+        resp_no_sig = sim2.request_response(bytes([0x31, 0x01, 0xDD, 0x02]))
+        self.assertEqual(resp_no_sig, bytes([0x71, 0x01, 0xDD, 0x02, 0x01]))
+
+    def test_12_lin_mock_frame_format_and_can_multiframe_rx_log(self):
+        """验证 MockUdsSimulator LIN NAD=0x68/单帧<=6B 抓包格式及 CanUdsInterface 多帧响应分帧日志"""
+        tx_frames = []
+        rx_frames = []
+
+        sim = MockUdsSimulator(
+            bus_type="LIN",
+            tx_logger=lambda frame, pid=None: tx_frames.append((pid, frame)),
+            rx_logger=lambda frame, pid=None: rx_frames.append((pid, frame)),
+        )
+        # 发送 6 字节请求（边界值），应按 LIN 单帧 (NAD=0x68, PCI=0x06) 打包
+        sim.request_response(bytes([0x2E, 0xF1, 0x84, 0x11, 0x22, 0x33]))
+        self.assertEqual(len(tx_frames), 1)
+        pid_tx, frame_tx = tx_frames[0]
+        self.assertEqual(pid_tx, 0x3C)
+        self.assertEqual(frame_tx[0], 0x68)
+        self.assertEqual(frame_tx[1], 0x06)
+        self.assertEqual(frame_tx[2:8], bytes([0x2E, 0xF1, 0x84, 0x11, 0x22, 0x33]))
+
+        # 校验 CanUdsInterface.receive_response 多帧响应抓包按 FF + CF 分帧
+        from unittest.mock import MagicMock
+        from src.toomoss.can_interface import CanUdsInterface, CanUdsAddrConfig
+
+        fake_dll = MagicMock()
+        fake_payload = bytes([0x67, 0x01]) + bytes(range(16))  # 18 字节多帧响应
+
+        def _fake_can_resp(handle, ch, addr_ptr, out_buf, timeout_ms):
+            for i, b in enumerate(fake_payload):
+                out_buf[i] = b
+            return len(fake_payload)
+
+        fake_dll.CAN_UDS_Response.side_effect = _fake_can_resp
+        fake_dev = MagicMock()
+        fake_dev.is_opened = True
+        fake_dev.device_handle = 1
+        fake_dev.dll = fake_dll
+
+        can_rx_logs = []
+        can_if = CanUdsInterface(
+            device=fake_dev,
+            channel=0,
+            addr_cfg=CanUdsAddrConfig(),
+            rx_logger=lambda frame, pid=None: can_rx_logs.append((pid, frame)),
+        )
+        got = can_if.receive_response(timeout_ms=500)
+        self.assertEqual(got, fake_payload)
+        # 18 字节响应：FF (6B) + CF1 (7B) + CF2 (5B) = 3 帧，每帧严格 8 字节
+        self.assertEqual(len(can_rx_logs), 3)
+        self.assertTrue(all(len(f) == 8 for _, f in can_rx_logs))
+        self.assertEqual(can_rx_logs[0][1][0:2], bytes([0x10, 0x12]))
+        self.assertEqual(can_rx_logs[1][1][0], 0x21)
+        self.assertEqual(can_rx_logs[2][1][0], 0x22)
+        self.assertEqual(can_rx_logs[2][1][6:8], bytes([0xFF, 0xFF]))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 
